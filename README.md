@@ -13,7 +13,7 @@ and it reacts to what your laptop is doing.
 | A terminal command that took 10 s or more finishes | Cheers with confetti, looks sad if it failed, shrugs on Ctrl+C |
 | CPU at 80 °C / 90 °C or more | Sweats / turns red, pants and fans itself |
 | Battery at 20 % or less, on battery | Sleepy, with a battery icon; warns at 20 % and 10 % |
-| Charger plugged in / battery reaches 80 % in Long Life mode | "Yum, power!" / celebrates |
+| Charger plugged in / battery reaches its charge limit | "Yum, power!" / celebrates |
 | Music playing (any MPRIS player, e.g. a browser) | Headphones on, bobbing, music notes |
 | No input for 5 minutes | Falls asleep (Zzz) |
 | 2 hours without a break / after 1 AM | Stretch-break reminder / "sleep soon?" |

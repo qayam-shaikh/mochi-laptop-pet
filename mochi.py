@@ -126,8 +126,11 @@ class Sensors:
         pct = int(read(os.path.join(self.battery, "capacity"), "0") or 0)
         status = read(os.path.join(self.battery, "status"))
         on_ac = any(read(os.path.join(m, "online")) == "1" for m in self.mains) or status == "Charging"
-        long_life = "[Long_Life]" in read(os.path.join(self.battery, "charge_types"))
-        return {"pct": pct, "status": status, "ac": on_ac, "long_life": long_life}
+        # Charge limit: from a `battery 80|90|100` switch if installed, else Lenovo Long_Life = 80 %.
+        limit = read("/var/lib/battery-mode/limit")
+        if not limit.isdigit():
+            limit = "80" if "[Long_Life]" in read(os.path.join(self.battery, "charge_types")) else "100"
+        return {"pct": pct, "status": status, "ac": on_ac, "limit": int(limit)}
 
     def cpu_temp(self):
         v = read(self.cpu_temp_file) if self.cpu_temp_file else ""
@@ -380,12 +383,13 @@ class Mochi(Gtk.Window):
         if p:
             last = self.last_power
             if last and p["ac"] and not last["ac"]:
-                self.react("plug", f"Yum, power! {p['pct']}%" + (" (I'll stop at 80%)" if p["long_life"] else ""))
+                self.react("plug", f"Yum, power! {p['pct']}%" + (f" (I'll stop at {p['limit']}%)" if p["limit"] < 100 else ""))
             if last and not p["ac"] and last["ac"]:
                 self.say(f"On battery · {p['pct']}%")
-            if p["ac"] and p["long_life"] and p["pct"] >= 79 and last and last["pct"] < 79 and not self.celebrated_80:
+            goal = p["limit"] - 1 if p["limit"] < 100 else 100
+            if p["ac"] and p["pct"] >= goal and last and last["pct"] < goal and not self.celebrated_80:
                 self.celebrated_80 = True
-                self.react("celebrate", "Charged to 80%, the healthy full!")
+                self.react("celebrate", f"Charged to {p['limit']}%, the healthy full!" if p["limit"] < 100 else "Fully charged!")
             if not p["ac"]:
                 self.celebrated_80 = False
                 for level in (10, 20):
