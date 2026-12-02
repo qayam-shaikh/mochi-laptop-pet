@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# pet - Mochi, the laptop pet in the bottom-right corner.
+#   pet              status          pet demo        show every reaction
+#   pet hide [1h]    hide (for a while)   pet show    bring it back
+#   pet say "hi"     make it talk    pet off / on    stop / start (also at login)
+EV="${XDG_RUNTIME_DIR:-/tmp}/laptop-pet/events"
+send() { mkdir -p "${EV%/*}"; echo "$*" >> "$EV"; }
+running() { systemctl --user is-active --quiet laptop-pet; }
+secs() { case "$1" in *h) echo $(( ${1%h} * 3600 ));; *m) echo $(( ${1%m} * 60 ));; ''|*[!0-9]*) echo 0;; *) echo "$1";; esac; }
+case "${1:-}" in
+  ""|status)
+    if running; then echo "Mochi is awake ($(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["mood"])' "${EV%/*}/state" 2>/dev/null || echo "?"))."; send ctl status
+    else echo "Mochi is off. Start it: pet on"; fi
+    echo "Commands: pet demo | pet hide [30m|1h] | pet show | pet say \"text\" | pet off | pet on" ;;
+  demo)  running && send ctl demo || echo "Mochi is off. Start it: pet on" ;;
+  hide)  send ctl hide "$(secs "${2:-}")"; echo "Mochi hidden${2:+ for $2}. Bring it back: pet show" ;;
+  show)  running || systemctl --user start laptop-pet; send ctl show ;;
+  say)   shift; send ctl say "$*" ;;
+  off)   systemctl --user disable --now laptop-pet && echo "Mochi is off (also at login). Start again: pet on" ;;
+  on)    systemctl --user enable --now laptop-pet && echo "Mochi is on, and starts at every login." ;;
+  *)     sed -n '2,5p' "$0" | sed 's/^# //'; exit 1 ;;
+esac
