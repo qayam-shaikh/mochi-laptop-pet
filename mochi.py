@@ -13,6 +13,7 @@ import random
 import re
 import shlex
 import subprocess
+import threading
 import time
 import warnings
 
@@ -117,6 +118,25 @@ class Sensors:
             if read(f"/sys/class/hwmon/{h}/name") == "k10temp" or read(f"/sys/class/hwmon/{h}/name") == "coretemp":
                 self.cpu_temp_file = f"/sys/class/hwmon/{h}/temp1_input"
                 break
+        # GPUs: AMD iGPU (sysfs, cheap) and NVIDIA dGPU (asked only while it is already awake)
+        self.amd_dev = self.amd_temp_file = self.nv_dev = None
+        for d in sorted(os.listdir("/sys/class/drm")):
+            dev = f"/sys/class/drm/{d}/device"
+            if d.startswith("card") and "-" not in d and os.path.exists(f"{dev}/gpu_busy_percent"):
+                self.amd_dev = dev
+                break
+        for h in sorted(os.listdir("/sys/class/hwmon")):
+            if read(f"/sys/class/hwmon/{h}/name") == "amdgpu":
+                self.amd_temp_file = f"/sys/class/hwmon/{h}/temp1_input"
+                break
+        for d in sorted(os.listdir("/sys/bus/pci/devices")):
+            dev = f"/sys/bus/pci/devices/{d}"
+            if read(f"{dev}/vendor") == "0x10de" and read(f"{dev}/class").startswith("0x03"):
+                self.nv_dev = dev
+                break
+        self._nv = {"temp": None, "util": 0.0}
+        self._nv_next = 0.0
+        self._nv_busy = False
         self._last_stat = None
         self.bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
 
@@ -144,6 +164,34 @@ class Sensors:
         if not last or total == last[1]:
             return 0.0
         return 100.0 * (1 - (idle - last[0]) / (total - last[1]))
+
+    def gpu(self):
+        """Both GPUs. Never wakes the RTX: nvidia-smi is only run while its runtime status is 'active',
+        at most every 8 s, in a background thread so the pet never stutters."""
+        amd_busy = read(f"{self.amd_dev}/gpu_busy_percent") if self.amd_dev else ""
+        amd_t = read(self.amd_temp_file) if self.amd_temp_file else ""
+        awake = bool(self.nv_dev) and read(f"{self.nv_dev}/power/runtime_status") == "active"
+        if awake and not self._nv_busy and time.time() >= self._nv_next:
+            self._nv_next = time.time() + 8
+            self._nv_busy = True
+            threading.Thread(target=self._query_nv, daemon=True).start()
+        if not awake:
+            self._nv = {"temp": None, "util": 0.0}
+        return {"amd_busy": float(amd_busy) if amd_busy.isdigit() else None,
+                "amd_temp": int(amd_t) / 1000 if amd_t.isdigit() else None,
+                "nv_present": bool(self.nv_dev), "nv_awake": awake,
+                "nv_temp": self._nv["temp"], "nv_util": self._nv["util"]}
+
+    def _query_nv(self):
+        try:
+            out = subprocess.run(["nvidia-smi", "--query-gpu=utilization.gpu,temperature.gpu", "--format=csv,noheader,nounits"],
+                                 capture_output=True, text=True, timeout=3).stdout.strip()
+            u, tmp = [x.strip() for x in out.split(",")[:2]]
+            self._nv = {"temp": float(tmp), "util": float(u)}
+        except (OSError, ValueError, subprocess.SubprocessError):
+            pass
+        finally:
+            self._nv_busy = False
 
     def ram(self):
         info = {}
@@ -276,6 +324,9 @@ class Mochi(Gtk.Window):
         self.last_break_nag = time.time()
         self.night_nag_day = None
         self.cpu_high = 0
+        self.gpu_high = 0
+        self.gpu = {}
+        self.gpu_was_awake = None
         self.temp = None
         self.load = 0.0
         self.idle = 0.0
@@ -379,6 +430,12 @@ class Mochi(Gtk.Window):
         self.temp = self.sensors.cpu_temp()
         self.load = self.sensors.cpu_load()
         self.cpu_high = self.cpu_high + 1 if self.load > 75 else 0
+        g = self.gpu = self.sensors.gpu()
+        busy = max(g["nv_util"] if g["nv_awake"] else 0, g["amd_busy"] or 0)
+        self.gpu_high = self.gpu_high + 1 if busy > 75 else 0
+        if g["nv_present"] and self.gpu_was_awake is not None and g["nv_awake"] != self.gpu_was_awake:
+            self.say("RTX woke up!" if g["nv_awake"] else "RTX is asleep, saving battery")
+        self.gpu_was_awake = g["nv_awake"]
         p = self.sensors.power()
         if p:
             last = self.last_power
@@ -541,6 +598,17 @@ class Mochi(Gtk.Window):
         bits = []
         if self.temp is not None:
             bits.append(f"CPU {self.temp:.0f}°C · {self.load:.0f}%")
+        g = self.gpu
+        if g:
+            if g["amd_busy"] is not None:
+                bits.append(f"Radeon {g['amd_busy']:.0f}%" + (f" · {g['amd_temp']:.0f}°C" if g["amd_temp"] is not None else ""))
+            if g["nv_present"]:
+                if not g["nv_awake"]:
+                    bits.append("RTX asleep")
+                elif g["nv_temp"] is not None:
+                    bits.append(f"RTX {g['nv_util']:.0f}% · {g['nv_temp']:.0f}°C")
+                else:
+                    bits.append("RTX awake")
         p = self.last_power
         if p:
             bits.append(f"Battery {p['pct']}% {'charging' if p['status'] == 'Charging' else 'on charger' if p['ac'] else 'on battery'}")
@@ -588,12 +656,17 @@ class Mochi(Gtk.Window):
     def write_state(self):
         try:
             with open(STATE_FILE + ".tmp", "w") as f:
-                json.dump({"mood": self.current_mood(), "visible": self.get_visible(), "temp": self.temp, "pid": os.getpid()}, f)
+                json.dump({"mood": self.current_mood(), "visible": self.get_visible(), "temp": self.temp, "gpu_temp": self.hottest_gpu(), "pid": os.getpid()}, f)
             os.replace(STATE_FILE + ".tmp", STATE_FILE)
         except OSError:
             pass
 
     # ---------------------------------------------------------------- mood
+
+    def hottest_gpu(self):
+        g = self.gpu
+        temps = [x for x in (g.get("amd_temp"), g.get("nv_temp")) if x is not None] if g else []
+        return max(temps) if temps else None
 
     def current_mood(self):
         forced = getattr(self, "forced_mood", None)
@@ -604,13 +677,14 @@ class Mochi(Gtk.Window):
             return "sleep"
         if p and not p["ac"] and p["pct"] <= 20:
             return "tired"
-        if self.temp is not None and self.temp >= 90:
+        hot = max(x for x in (self.temp, self.hottest_gpu(), 0) if x is not None)
+        if hot >= 90:
             return "hot"
         if self.flags["music"]:
             return "music"
-        if self.cpu_high >= 2:
+        if self.cpu_high >= 2 or self.gpu_high >= 2:
             return "focus"
-        if self.temp is not None and self.temp >= 80:
+        if hot >= 80:
             return "warm"
         if 1 <= time.localtime().tm_hour < 5:
             return "sleepy"

@@ -11,16 +11,21 @@ and it reacts to what your laptop is doing.
 | When | Mochi |
 |---|---|
 | A terminal command that took 10 s or more finishes | Cheers with confetti, looks sad if it failed, shrugs on Ctrl+C |
-| CPU at 80 °C / 90 °C or more | Sweats / turns red, pants and fans itself |
+| CPU or a GPU (Radeon / NVIDIA) at 80 °C / 90 °C or more | Sweats / turns red, pants and fans itself |
+| CPU or a GPU above 75 % busy for a few seconds | "Focus" face |
+| NVIDIA GPU wakes up / goes back to sleep | Says so (only on laptops with a switchable NVIDIA GPU) |
 | Battery at 20 % or less, on battery | Sleepy, with a battery icon; warns at 20 % and 10 % |
 | Charger plugged in / battery reaches its charge limit | "Yum, power!" / celebrates |
 | Music playing (any MPRIS player, e.g. a browser) | Headphones on, bobbing, music notes |
 | No input for 5 minutes | Falls asleep (Zzz) |
 | 2 hours without a break / after 1 AM | Stretch-break reminder / "sleep soon?" |
-| Click / drag / right-click | Giggles and shows CPU, battery and RAM / moves (position is remembered) / menu |
+| Click / drag / right-click | Giggles and shows CPU, GPU, battery and RAM / moves (position is remembered) / menu |
 
 It hides while a fullscreen app (game, video) is focused, and clicks pass through
 everything except Mochi itself. Uses about 2 % of one CPU core and ~50 MB of RAM.
+
+**GPU sensing never wakes a sleeping NVIDIA GPU:** the AMD iGPU is read from sysfs; `nvidia-smi` runs (in a background
+thread, at most every 8 s) only while `/sys/bus/pci/devices/<gpu>/power/runtime_status` says `active`.
 
 ### Optional integrations
 
